@@ -42,9 +42,52 @@ class RAGSystem:
             input_variables=["context", "chat_history", "question"]
         )
 
+        # 不启用知识库时的普通对话
+        self.normal_prompt = PromptTemplate(
+            template="""你是一个友好、专业的智能助手。请根据历史对话与当前问题作答。
+
+                历史对话：
+                {chat_history}
+
+                用户问题：{question}
+
+                请提供准确、有帮助的回答：""",
+            input_variables=["chat_history", "question"],
+        )
+
     def generate_session_id(self):
         """生成会话ID"""
         return str(uuid.uuid4())
+
+    def _format_recent_history(self, session_id: str) -> str:
+        chat_history = self.db_manager.get_chat_history(session_id)
+        return "\n".join(
+            [
+                f"用户: {chat.user_message}\n助手: {chat.assistant_message}"
+                for chat in chat_history[-3:]
+            ]
+        )
+
+    def normal_chat(self, question: str, session_id: str) -> str:
+        """不检索知识库时的普通对话（与 chat_with_documents 一样持久化到 DB）。"""
+        try:
+            history_text = self._format_recent_history(session_id)
+            full_prompt = self.normal_prompt.format(
+                chat_history=history_text, question=question
+            )
+            response = self.llm.invoke(full_prompt)
+            answer = response.content
+            self.db_manager.save_chat_history(
+                session_id=session_id,
+                user_message=question,
+                assistant_message=answer,
+                document_ids=None,
+            )
+            return answer
+        except Exception as e:
+            err = f"普通对话出错：{str(e)}"
+            print(err)
+            return err
 
     def chat_with_documents(self, question, document_ids, session_id):
         """基于文档的RAG对话"""
@@ -64,12 +107,7 @@ class RAGSystem:
             context = "\n\n".join([doc.page_content for doc in context_docs])
             print("最终检索的上下文：", context)
 
-            # 获取历史对话
-            chat_history = self.db_manager.get_chat_history(session_id)
-            history_text = "\n".join([
-                f"用户: {chat.user_message}\n助手: {chat.assistant_message}"
-                for chat in chat_history[-3:]  # 最近3轮对话
-            ])
+            history_text = self._format_recent_history(session_id)
 
             # 构建完整提示
             full_prompt = self.rag_prompt.format(
